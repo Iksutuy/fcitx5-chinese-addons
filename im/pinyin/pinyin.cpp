@@ -1198,6 +1198,7 @@ void PinyinEngine::populateConfig() {
     SET_FUZZY_FLAG(ue, VE_UE)
     SET_FUZZY_FLAG(commonTypo, CommonTypo)
     SET_FUZZY_FLAG(commonTypo, AdvancedTypo)
+    SET_FUZZY_FLAG(typoCorrection, TypoCorrection)
     SET_FUZZY_FLAG(lowerCaseMatchLetter, Letter)
     SET_FUZZY_FLAG(inner, Inner)
     SET_FUZZY_FLAG(innerShort, InnerShort)
@@ -1234,6 +1235,14 @@ void PinyinEngine::populateConfig() {
     if (ime_->correctionProfile()) {
         flags |= libime::PinyinFuzzyFlag::Correction;
     }
+    FCITX_INFO() << "Pinyin fuzzy config loaded: typoCorrection="
+                 << (*fuzzyConfig.typoCorrection ? "enabled" : "disabled")
+                 << " correctionLayout="
+                 << (*fuzzyConfig.correction == CorrectionLayout::Qwerty
+                         ? "qwerty"
+                         : "none")
+                 << " commonTypo="
+                 << (*fuzzyConfig.commonTypo ? "enabled" : "disabled");
     ime_->setFuzzyFlags(flags);
 
     if (*config_.shuangpinProfile == ShuangpinProfileEnum::Custom) {

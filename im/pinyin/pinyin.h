@@ -128,6 +128,11 @@ FCITX_CONFIG_ENUM_NAME_WITH_I18N(CorrectionLayout, N_("None"), N_("QWERTY"))
 FCITX_CONFIGURATION(
     FuzzyConfig, Option<bool> ue{this, "VE_UE", _("ue -> ve"), true};
     Option<bool> commonTypo{this, "NG_GN", _("Common Typo"), true};
+    Option<bool> typoCorrection{
+        this, "TypoCorrection",
+        _("Edit-level typo correction (repeat letter, missing letter, swap, "
+          "neighbor key)"),
+        true};
     Option<bool> lowerCaseMatchLetter{this, "LowerCaseMatchLetter",
                                       _("Match Letter in lower case"), true};
     Option<bool> inner{this, "Inner", _("Inner Segment (xian -> xi'an)"), true};
