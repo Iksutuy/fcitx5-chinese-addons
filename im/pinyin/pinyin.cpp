@@ -1115,7 +1115,7 @@ void PinyinEngine::loadExtraDict() {
             PINYIN_DEBUG() << "Dictionary: " << file.first << " is disabled.";
             continue;
         }
-        PINYIN_DEBUG() << "Loading extra dictionary: " << file.first;
+        FCITX_INFO() << "Loading extra dictionary: " << file.first;
         loadDict(file.second, tasks_);
     }
 }
