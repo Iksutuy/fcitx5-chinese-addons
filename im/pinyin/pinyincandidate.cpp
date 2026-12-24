@@ -339,6 +339,20 @@ std::string PinyinCandidateWord::customPhraseString() const {
     return "";
 }
 
+void PinyinCandidateWord::setTypoCorrection(bool typo) {
+    typoCorrection_ = typo;
+    if (!typoCorrection_) {
+        return;
+    }
+    setSpaceBetweenComment(false);
+    const auto existing = comment().toString();
+    if (existing.empty()) {
+        setComment(Text("?"));
+    } else if (!existing.starts_with("?")) {
+        setComment(Text(std::format("? {}", existing)));
+    }
+}
+
 void PinyinCandidateWord::setPinyinInComment() {
     auto *state = inputContext_->propertyFor(&engine_->factory());
     auto &context = state->context_;
@@ -347,6 +361,15 @@ void PinyinCandidateWord::setPinyinInComment() {
     }
     const auto &result = context.candidatesToCursor()[idx_];
     auto fullPinyin = context.candidateFullPinyin(result);
+    if (typoCorrection_) {
+        setSpaceBetweenComment(false);
+        if (fullPinyin.empty()) {
+            setComment(Text("?"));
+        } else {
+            setComment(Text(std::format("? ({})", fullPinyin)));
+        }
+        return;
+    }
     if (!fullPinyin.empty()) {
         setComment(Text(std::format("({})", fullPinyin)));
     }

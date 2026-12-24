@@ -737,6 +737,13 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                 this, inputContext, Text(std::move(candidateString)),
                 candidate.sentence().back()->to()->index(), idx, order);
+            const bool typoCorrection = std::ranges::any_of(
+                candidate.sentence(), [](const libime::LatticeNode *node) {
+                    return node->as<libime::PinyinLatticeNode>()
+                               .typoCorrectionType() !=
+                           libime::PinyinTypoCorrectionType::None;
+                });
+            pinyinCandidate->setTypoCorrection(typoCorrection);
             candidateSet[pinyinCandidate->text().toString()].push_back(
                 pinyinCandidate.get());
             if (iter != customCandidateMap.end()) {
@@ -853,6 +860,45 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
     } while (0);
     inputContext->updatePreedit();
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
+
+    // Report typo-corrected candidates at INFO for diagnostics. Never include
+    // candidate text here.
+    if (const auto candidateList =
+            inputContext->inputPanel().candidateList()) {
+        if (const auto *bulk = candidateList->toBulk()) {
+            const auto &candidates = context.candidatesToCursor();
+            for (int i = 0; i < bulk->totalSize(); ++i) {
+                const auto &candidate = bulk->candidateFromAll(i);
+                const auto *pinyinCandidate =
+                    dynamic_cast<const PinyinCandidateWord *>(&candidate);
+                if (!pinyinCandidate || !pinyinCandidate->typoCorrection()) {
+                    continue;
+                }
+                const auto candidateIndex = pinyinCandidate->candidateIndex();
+                if (candidateIndex < 0 ||
+                    static_cast<size_t>(candidateIndex) >= candidates.size()) {
+                    continue;
+                }
+                const bool hasQuestionMark =
+                    candidate.comment().toString().find('?') !=
+                    std::string::npos;
+                for (const auto *node :
+                     candidates[candidateIndex].sentence()) {
+                    const auto type =
+                        node->as<libime::PinyinLatticeNode>()
+                            .typoCorrectionType();
+                    if (type == libime::PinyinTypoCorrectionType::None) {
+                        continue;
+                    }
+                    FCITX_INFO()
+                        << "Pinyin typo candidate: index=" << i
+                        << " candidateIndex=" << candidateIndex
+                        << " type=" << type << " hasQuestionMark="
+                        << (hasQuestionMark ? "true" : "false");
+                }
+            }
+        }
+    }
 }
 
 bool PinyinEngine::shouldLearn(const InputContext *inputContext) const {

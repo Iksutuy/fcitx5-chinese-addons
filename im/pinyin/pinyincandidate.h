@@ -213,12 +213,15 @@ public:
     void setCustomPhrase() { isCustomPhrase_ = true; }
 
     void setPinyinInComment();
+    void setTypoCorrection(bool typo);
+    bool typoCorrection() const { return typoCorrection_; }
 
 private:
     PinyinEngine *engine_;
     InputContext *inputContext_;
     size_t idx_;
     bool isCustomPhrase_ = false;
+    bool typoCorrection_ = false;
 };
 
 class CustomCloudPinyinCandidateWord

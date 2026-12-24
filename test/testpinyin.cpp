@@ -27,8 +27,10 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <initializer_list>
+#include <iostream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -63,6 +65,65 @@ int findCandidateOrDie(InputContext *ic, std::string_view word) {
 void findAndSelectCandidate(InputContext *ic, std::string_view word) {
     auto candList = ic->inputPanel().candidateList();
     candList->candidate(findCandidateOrDie(ic, word)).select(ic);
+}
+
+std::vector<const CandidateWord *> candidatesOf(InputContext *ic) {
+    std::vector<const CandidateWord *> candidates;
+    auto candList = ic->inputPanel().candidateList();
+    if (!candList) {
+        return candidates;
+    }
+    auto *bulk = candList->toBulk();
+    if (!bulk) {
+        return candidates;
+    }
+    candidates.reserve(bulk->totalSize());
+    for (int i = 0; i < bulk->totalSize(); ++i) {
+        candidates.push_back(&bulk->candidateFromAll(i));
+    }
+    return candidates;
+}
+
+const CandidateWord *findCandidateWithText(InputContext *ic,
+                                           std::string_view text) {
+    for (const auto *candidate : candidatesOf(ic)) {
+        if (candidate->text().toString() == text) {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+void typeInput(AddonInstance *testfrontend, const ICUUID &uuid,
+               std::string_view input) {
+    for (const char ch : input) {
+        testfrontend->call<ITestFrontend::keyEvent>(
+            uuid, Key(std::string(1, ch)), false);
+    }
+}
+
+void assertNoQuestionMarkInText(InputContext *ic, std::string_view input) {
+    for (const auto *candidate : candidatesOf(ic)) {
+        FCITX_ASSERT(candidate->text().toString().find('?') ==
+                     std::string::npos)
+            << input << " text=" << candidate->text().toString();
+    }
+}
+
+void assertNoQuestionMarkInComments(InputContext *ic,
+                                    std::string_view input) {
+    const auto candidates = candidatesOf(ic);
+    FCITX_ASSERT(!candidates.empty()) << input;
+    for (const auto *candidate : candidates) {
+        FCITX_ASSERT(candidate->text().toString().find('?') ==
+                     std::string::npos)
+            << input << " text=" << candidate->text().toString();
+        FCITX_ASSERT(candidate->comment().toString().find('?') ==
+                     std::string::npos)
+            << input << " comment=" << candidate->comment().toString();
+        FCITX_ASSERT(candidate->spaceBetweenComment())
+            << input << " text=" << candidate->text().toString();
+    }
 }
 
 void sendControlSpace(AddonInstance *testfrontend, InputContext *ic) {
@@ -672,6 +733,103 @@ void testPunctuationPart2(Instance *instance) {
     });
 }
 
+void testTypoCorrectionMarker(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *pinyin = instance->addonManager().addon("pinyin");
+        auto *testfrontend = instance->addonManager().addon("testfrontend");
+        FCITX_ASSERT(pinyin);
+        FCITX_ASSERT(testfrontend);
+        auto uuid =
+            testfrontend->call<ITestFrontend::createInputContext>("testapp");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        FCITX_ASSERT(ic);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+
+        const std::vector<std::pair<std::string, std::string>> typoCases = {
+            {"aishangnni", "爱上你"},
+            {"woainni", "我爱你"},
+            {"nihooma", "你好吗"},
+        };
+        for (const auto &[input, expectedText] : typoCases) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            const auto *candidate = findCandidateWithText(ic, expectedText);
+            FCITX_ASSERT(candidate) << input << " missing " << expectedText;
+            FCITX_ASSERT(candidate->text().toString() == expectedText)
+                << input << " text=" << candidate->text().toString();
+            FCITX_ASSERT(candidate->comment().toString() == "?")
+                << input << " comment=" << candidate->comment().toString();
+            FCITX_ASSERT(!candidate->spaceBetweenComment()) << input;
+            assertNoQuestionMarkInText(ic, input);
+        }
+
+        // Existing full pinyin comment is kept after the typo marker.
+        ic->reset();
+        typeInput(testfrontend, uuid, "heollo");
+        bool foundMergedComment = false;
+        for (const auto *candidate : candidatesOf(ic)) {
+            if (candidate->text().toString() == "和" &&
+                candidate->comment().toString() == "? (huo)") {
+                foundMergedComment = true;
+                FCITX_ASSERT(!candidate->spaceBetweenComment());
+            }
+            FCITX_ASSERT(candidate->text().toString().find('?') ==
+                         std::string::npos)
+                << "text=" << candidate->text().toString();
+        }
+        FCITX_ASSERT(foundMergedComment)
+            << "missing '? (huo)' comment for heollo";
+
+        // Exact inputs must not be marked.
+        for (std::string_view input :
+             {"jinni", "fannao", "nhao", "womend", "hello", "xian", "xi'an",
+              "shabi", "shaji"}) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            assertNoQuestionMarkInComments(ic, input);
+        }
+
+        // The INFO log reports index/type/question mark but not candidate text.
+        ic->reset();
+        {
+            std::ostringstream logStream;
+            Log::setLogStream(logStream);
+            typeInput(testfrontend, uuid, "aishangnni");
+            Log::setLogStream(std::cerr);
+            const auto logs = logStream.str();
+            bool foundTypoLog = false;
+            std::istringstream lines(logs);
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (line.find("Pinyin typo candidate:") == std::string::npos) {
+                    continue;
+                }
+                FCITX_ASSERT(line.find("爱上你") == std::string::npos)
+                    << "log leaked candidate text: " << line;
+                if (line.find("index=0") != std::string::npos &&
+                    line.find("type=repeat-delete") != std::string::npos &&
+                    line.find("hasQuestionMark=true") != std::string::npos) {
+                    foundTypoLog = true;
+                }
+            }
+            FCITX_ASSERT(foundTypoLog) << "missing typo INFO log:\n" << logs;
+        }
+
+        // Disabling TypoCorrection removes every marker.
+        RawConfig disableConfig;
+        disableConfig.setValueByPath("Fuzzy/TypoCorrection", "False");
+        pinyin->setConfig(disableConfig);
+        ic->reset();
+        typeInput(testfrontend, uuid, "aishangnni");
+        assertNoQuestionMarkInComments(ic, "aishangnni(TypoCorrection=off)");
+
+        RawConfig restoreConfig;
+        restoreConfig.setValueByPath("Fuzzy/TypoCorrection", "True");
+        pinyin->setConfig(restoreConfig);
+        ic->reset();
+    });
+}
+
 } // namespace
 
 int main() {
@@ -700,6 +858,7 @@ int main() {
     testPin(&instance);
     testQuickPhraseTrigger(&instance);
     testVQuickPhraseTrigger(&instance);
+    testTypoCorrectionMarker(&instance);
     testPunctuationWithCursorAtBeginning(&instance);
     testPunctuation(&instance);
     instance.exec();
