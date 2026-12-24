@@ -240,6 +240,12 @@ FCITX_CONFIGURATION(
                                   _("Action when switching input method"),
                                   SwitchInputMethodBehavior::CommitPreedit};
     Option<bool> learning{this, "Learning", _("Learning"), true};
+    Option<bool> selectionMemory{
+        this, "SelectionMemory",
+        _("Remember selected candidates and boost them next time"), false};
+    Option<bool> typoAliasMemory{
+        this, "TypoAliasMemory",
+        _("Remember typo inputs corrected to a selected word"), false};
     KeyListOption forgetWord{this,
                              "ForgetWord",
                              _("Forget word"),
@@ -460,6 +466,13 @@ public:
 private:
     bool shouldLearn(const InputContext *inputContext) const;
 
+    void syncMemoryConfig();
+    void loadSelectionMemory();
+    void loadTypoAliasMemory();
+    void saveDictAndHistory();
+    void clearSelectionMemory();
+    void clearTypoAliasMemory();
+
     void cloudPinyinSelected(InputContext *inputContext,
                              const std::string &selected,
                              const std::string &word);
@@ -524,6 +537,10 @@ private:
     WorkerThread worker_;
     std::list<std::unique_ptr<TaskToken>> persistentTask_;
     std::list<std::unique_ptr<TaskToken>> tasks_;
+    bool selectionMemoryLoaded_ = false;
+    bool selectionMemoryWritable_ = false;
+    bool typoAliasMemoryLoaded_ = false;
+    bool typoAliasMemoryWritable_ = false;
 
     FCITX_ADDON_DEPENDENCY_LOADER(quickphrase, instance_->addonManager());
     FCITX_ADDON_DEPENDENCY_LOADER(fullwidth, instance_->addonManager());

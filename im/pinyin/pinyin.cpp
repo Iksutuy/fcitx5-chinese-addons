@@ -14,12 +14,14 @@
 #include "customphrase.h"
 #include "notifications_public.h"
 #include "pinyincandidate.h"
+#include "pinyinmemory.h"
 #include "pinyinhelper_public.h"
 #include "punctuation_public.h"
 #include "spell_public.h"
 #include "workerthread.h"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -105,6 +107,7 @@ namespace {
 FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
 
 #define PINYIN_DEBUG() FCITX_LOGC(pinyin, Debug)
+#define PINYIN_INFO() FCITX_LOGC(pinyin, Info)
 #define PINYIN_ERROR() FCITX_LOGC(pinyin, Error)
 
 template <typename T>
@@ -1362,7 +1365,104 @@ void PinyinEngine::populateConfig() {
                                ? libime::PinyinDictFlag::NoFlag
                                : libime::PinyinDictFlag::Disabled);
 
+    syncMemoryConfig();
     pyConfig_ = config_;
+}
+
+void PinyinEngine::syncMemoryConfig() {
+    const bool learning = *config_.learning;
+    const bool selectionEnabled = learning && *config_.selectionMemory;
+    const bool aliasEnabled = learning && *config_.typoAliasMemory;
+
+    if (selectionEnabled && !selectionMemoryLoaded_) {
+        loadSelectionMemory();
+    }
+    ime_->selectionMemory().setEnabled(selectionEnabled &&
+                                       selectionMemoryWritable_);
+
+    if (aliasEnabled && !typoAliasMemoryLoaded_) {
+        loadTypoAliasMemory();
+    }
+    ime_->typoAliasMemory().setEnabled(aliasEnabled && typoAliasMemoryWritable_);
+
+    FCITX_INFO() << "Pinyin learning memory config: learning="
+                 << (learning ? "enabled" : "disabled")
+                 << " selectionMemory="
+                 << (selectionEnabled ? "enabled" : "disabled")
+                 << " typoAliasMemory="
+                 << (aliasEnabled ? "enabled" : "disabled");
+}
+
+void PinyinEngine::loadSelectionMemory() {
+    selectionMemoryLoaded_ = true;
+    const auto start = std::chrono::steady_clock::now();
+    std::string error;
+    if (!loadPinyinSelectionMemory(StandardPaths::global(),
+                                   ime_->selectionMemory(), &error)) {
+        selectionMemoryWritable_ = false;
+        PINYIN_ERROR() << "Failed to load pinyin selection memory: " << error;
+        return;
+    }
+    selectionMemoryWritable_ = true;
+    const auto elapsedMs =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    PINYIN_INFO() << "Pinyin selection memory loaded: entries="
+                  << ime_->selectionMemory().size()
+                  << " minCount=" << libime::UserSelectionMemory::MinBoostCount
+                  << " elapsedMs=" << elapsedMs;
+}
+
+void PinyinEngine::loadTypoAliasMemory() {
+    typoAliasMemoryLoaded_ = true;
+    const auto start = std::chrono::steady_clock::now();
+    std::string error;
+    if (!loadPinyinTypoAliasMemory(StandardPaths::global(),
+                                   ime_->typoAliasMemory(), &error)) {
+        typoAliasMemoryWritable_ = false;
+        PINYIN_ERROR() << "Failed to load pinyin typo alias memory: "
+                       << error;
+        return;
+    }
+    typoAliasMemoryWritable_ = true;
+    const auto elapsedMs =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    PINYIN_INFO() << "Pinyin typo alias memory loaded: entries="
+                  << ime_->typoAliasMemory().size()
+                  << " minCount="
+                  << libime::UserTypoAliasMemory::MinBoostCount
+                  << " elapsedMs=" << elapsedMs;
+}
+
+void PinyinEngine::clearSelectionMemory() {
+    ime_->selectionMemory().clear();
+    libime::UserSelectionMemory empty;
+    if (!savePinyinSelectionMemory(StandardPaths::global(), empty)) {
+        PINYIN_ERROR() << "Failed to clear pinyin selection memory";
+        return;
+    }
+    selectionMemoryLoaded_ = true;
+    selectionMemoryWritable_ = true;
+    ime_->selectionMemory().setEnabled(*config_.learning &&
+                                       *config_.selectionMemory);
+    PINYIN_INFO() << "Pinyin selection memory cleared";
+}
+
+void PinyinEngine::clearTypoAliasMemory() {
+    ime_->typoAliasMemory().clear();
+    libime::UserTypoAliasMemory empty;
+    if (!savePinyinTypoAliasMemory(StandardPaths::global(), empty)) {
+        PINYIN_ERROR() << "Failed to clear pinyin typo alias memory";
+        return;
+    }
+    typoAliasMemoryLoaded_ = true;
+    typoAliasMemoryWritable_ = true;
+    ime_->typoAliasMemory().setEnabled(*config_.learning &&
+                                       *config_.typoAliasMemory);
+    PINYIN_INFO() << "Pinyin typo alias memory cleared";
 }
 
 void PinyinEngine::reloadConfig() {
@@ -1773,14 +1873,24 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
 
     if (index < state->context_.candidatesToCursor().size()) {
         const auto &sentence = state->context_.candidatesToCursor()[index];
+        // Use the SentenceResult overload: the index overload indexes
+        // candidates() and can be misaligned with candidatesToCursor().
+        const auto fullPinyin =
+            state->context_.candidateFullPinyin(sentence);
         // If this is a word, remove it from user dict.
-        if (sentence.size() == 1) {
-            auto py = state->context_.candidateFullPinyin(index);
+        if (sentence.size() == 1 && !fullPinyin.empty()) {
             state->context_.ime()->dict()->removeWord(
-                libime::PinyinDictionary::UserDict, py, sentence.toString());
+                libime::PinyinDictionary::UserDict, fullPinyin,
+                sentence.toString());
         }
         for (const auto &word : sentence.sentence()) {
             state->context_.ime()->model()->history().forget(word->word());
+        }
+        if (!fullPinyin.empty()) {
+            state->context_.ime()->selectionMemory().remove(
+                sentence.toString(), fullPinyin);
+            state->context_.ime()->typoAliasMemory().removeTarget(
+                sentence.toString(), fullPinyin);
         }
     }
     resetForgetCandidate(inputContext);
@@ -2466,6 +2576,13 @@ void PinyinEngine::setSubConfig(const std::string &path,
     } else if (path == "clearalldict") {
         ime_->dict()->clear(libime::PinyinDictionary::UserDict);
         ime_->model()->history().clear();
+        clearSelectionMemory();
+        clearTypoAliasMemory();
+        saveDictAndHistory();
+    } else if (path == "clearselection") {
+        clearSelectionMemory();
+    } else if (path == "cleartypoalias") {
+        clearTypoAliasMemory();
     } else if (path == "customphrase") {
         loadCustomPhrase();
     }
@@ -2494,8 +2611,7 @@ void PinyinEngine::doReset(InputContext *inputContext) const {
     instance_->resetCompose(inputContext);
 }
 
-void PinyinEngine::save() {
-    safeSaveAsIni(config_, "conf/pinyin.conf");
+void PinyinEngine::saveDictAndHistory() {
     const auto &standardPath = StandardPaths::global();
     standardPath.safeSave(
         StandardPathsType::PkgData, "pinyin/user.dict", [this](int fd) {
@@ -2522,6 +2638,49 @@ void PinyinEngine::save() {
                 return false;
             }
         });
+}
+
+void PinyinEngine::save() {
+    safeSaveAsIni(config_, "conf/pinyin.conf");
+    saveDictAndHistory();
+    const bool saveSelectionMemory = *config_.learning &&
+                                     *config_.selectionMemory &&
+                                     selectionMemoryLoaded_ &&
+                                     selectionMemoryWritable_;
+    if (saveSelectionMemory) {
+        const auto start = std::chrono::steady_clock::now();
+        if (savePinyinSelectionMemory(StandardPaths::global(),
+                                      ime_->selectionMemory())) {
+            const auto elapsedMs =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start)
+                    .count();
+            PINYIN_INFO() << "Pinyin selection memory saved: entries="
+                          << ime_->selectionMemory().size()
+                          << " elapsedMs=" << elapsedMs;
+        } else {
+            PINYIN_ERROR() << "Failed to save pinyin selection memory";
+        }
+    }
+    const bool saveTypoAliasMemory = *config_.learning &&
+                                     *config_.typoAliasMemory &&
+                                     typoAliasMemoryLoaded_ &&
+                                     typoAliasMemoryWritable_;
+    if (saveTypoAliasMemory) {
+        const auto start = std::chrono::steady_clock::now();
+        if (savePinyinTypoAliasMemory(StandardPaths::global(),
+                                      ime_->typoAliasMemory())) {
+            const auto elapsedMs =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start)
+                    .count();
+            PINYIN_INFO() << "Pinyin typo alias memory saved: entries="
+                          << ime_->typoAliasMemory().size()
+                          << " elapsedMs=" << elapsedMs;
+        } else {
+            PINYIN_ERROR() << "Failed to save pinyin typo alias memory";
+        }
+    }
 }
 
 std::string PinyinEngine::subMode(const InputMethodEntry &entry,

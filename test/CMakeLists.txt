@@ -52,3 +52,13 @@ add_test(NAME testcustomphrase COMMAND testcustomphrase)
 add_executable(testsymboldictionary testsymboldictionary.cpp ../im/pinyin/symboldictionary.cpp)
 target_link_libraries(testsymboldictionary Fcitx5::Utils LibIME::Core)
 add_test(NAME testsymboldictionary COMMAND testsymboldictionary)
+
+add_executable(testpinyinmemory testpinyinmemory.cpp ../im/pinyin/pinyinmemory.cpp)
+target_include_directories(testpinyinmemory PRIVATE ${PROJECT_SOURCE_DIR}/im/pinyin)
+target_link_libraries(testpinyinmemory Fcitx5::Utils LibIME::Pinyin)
+add_test(NAME testpinyinmemory COMMAND testpinyinmemory)
+
+add_executable(testpinyinengine testpinyinengine.cpp)
+target_link_libraries(testpinyinengine Fcitx5::Core Fcitx5::Module::TestFrontend)
+add_dependencies(testpinyinengine pinyin punctuation pinyinhelper copy-addon copy-im)
+add_test(NAME testpinyinengine COMMAND testpinyinengine)

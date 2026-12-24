@@ -1,5 +1,6 @@
 set(PINYIN_SOURCES
     pinyin.cpp
+    pinyinmemory.cpp
     customphrase.cpp
     symboldictionary.cpp
     workerthread.cpp
