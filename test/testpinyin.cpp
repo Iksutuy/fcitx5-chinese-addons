@@ -1051,6 +1051,16 @@ void testEnglishPassthrough(Instance *instance) {
                 << "unexpected raw candidate for negative input " << input;
         }
 
+        // Single-letter pinyin initials must not be promoted by passthrough
+        // even if they happen to exist as English dictionary entries.
+        for (const auto &input : {"h", "t"}) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            const auto top = topCandidate(ic);
+            FCITX_ASSERT(top != input)
+                << "single-letter input was promoted: " << input;
+        }
+
         // The passthrough candidate shifts existing candidates by one without
         // changing libime's candidate index mapping.
         ic->reset();
