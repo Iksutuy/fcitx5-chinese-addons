@@ -934,6 +934,164 @@ void testTypoCorrectionMarker(Instance *instance) {
     });
 }
 
+void testEnglishPassthrough(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *pinyin = instance->addonManager().addon("pinyin");
+        auto *testfrontend = instance->addonManager().addon("testfrontend");
+        FCITX_ASSERT(pinyin);
+        FCITX_ASSERT(testfrontend);
+        auto uuid =
+            testfrontend->call<ITestFrontend::createInputContext>("testapp");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        FCITX_ASSERT(ic);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+
+        const auto topCandidate = [](InputContext *inputContext) {
+            const auto candidates = candidatesOf(inputContext);
+            FCITX_ASSERT(!candidates.empty());
+            return candidates.front()->text().toString();
+        };
+        const std::vector<std::string> englishInputs = {"hello", "ok",
+                                                        "thanks"};
+        const std::vector<std::string> negatives = {
+            "nhao",   "womend", "xian", "jinni",
+            "beijin", "shabi",  "woainihello"};
+
+        // Default: opt-in option is off, existing Top-1 must not change.
+        RawConfig defaultConfig;
+        defaultConfig.setValueByPath("EnglishPassthrough", "False");
+        defaultConfig.setValueByPath("SpellEnabled", "True");
+        pinyin->setConfig(defaultConfig);
+        std::string defaultHelloTop;
+        for (const auto &input : englishInputs) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            const auto top = topCandidate(ic);
+            FCITX_ASSERT(top != input)
+                << "default config produced passthrough Top-1 for " << input
+                << " top=" << top;
+            if (input == "hello") {
+                defaultHelloTop = top;
+            }
+        }
+
+        // Enabled: exact English dictionary hits that are not complete pinyin
+        // become the Top-1 candidate and commit as typed.
+        RawConfig enableConfig;
+        enableConfig.setValueByPath("EnglishPassthrough", "True");
+        pinyin->setConfig(enableConfig);
+        for (const auto &input : englishInputs) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            const auto top = topCandidate(ic);
+            FCITX_ASSERT(top == input)
+                << "English passthrough expected Top-1 " << input << " got "
+                << top;
+            const auto *rawCandidate = findCandidateWithText(ic, input);
+            FCITX_ASSERT(rawCandidate) << "missing raw candidate " << input;
+            FCITX_ASSERT(rawCandidate->comment().toString().empty())
+                << input << " raw comment="
+                << rawCandidate->comment().toString();
+            FCITX_ASSERT(rawCandidate->text().toString().find('?') ==
+                         std::string::npos)
+                << input;
+            testfrontend->call<ITestFrontend::pushCommitExpectation>(input);
+            rawCandidate->select(ic);
+        }
+
+        // INFO log reports the option and dictionary hit without the raw
+        // input text.
+        {
+            std::ostringstream logStream;
+            Log::setLogStream(logStream);
+            ic->reset();
+            typeInput(testfrontend, uuid, "hello");
+            ic->reset();
+            typeInput(testfrontend, uuid, "nhao");
+            Log::setLogStream(std::cerr);
+            const auto logs = logStream.str();
+            bool foundHit = false;
+            bool foundMiss = false;
+            std::istringstream lines(logs);
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (line.find("English passthrough") == std::string::npos) {
+                    continue;
+                }
+                FCITX_ASSERT(line.find("hello") == std::string::npos &&
+                             line.find("nhao") == std::string::npos)
+                    << "English passthrough log leaked raw input: " << line;
+                if (line.find("dictionaryHit=true") != std::string::npos &&
+                    line.find("length=5") != std::string::npos) {
+                    foundHit = true;
+                }
+                if (line.find("dictionaryHit=false") != std::string::npos &&
+                    line.find("length=4") != std::string::npos) {
+                    foundMiss = true;
+                }
+            }
+            FCITX_ASSERT(foundHit)
+                << "missing English passthrough hit log:\n"
+                << logs;
+            FCITX_ASSERT(foundMiss)
+                << "missing English passthrough miss log:\n"
+                << logs;
+        }
+
+        // xian/jinni exist in en_dict, so the complete-pinyin gate must reject
+        // them on its own. beijin/shabi are also complete pinyin, while
+        // nhao/womend are abbreviated pinyin; all four miss the exact
+        // dictionary check (beijin/shabi are rejected by both gates).
+        // woainihello has no exact English dictionary hit, so mixed
+        // Chinese/English input is not passed through.
+        for (const auto &input : negatives) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            FCITX_ASSERT(!findCandidateWithText(ic, input))
+                << "unexpected raw candidate for negative input " << input;
+        }
+
+        // The passthrough candidate shifts existing candidates by one without
+        // changing libime's candidate index mapping.
+        ic->reset();
+        typeInput(testfrontend, uuid, "hello");
+        {
+            const auto candidates = candidatesOf(ic);
+            FCITX_ASSERT(candidates.size() >= 2) << "hello candidates too few";
+            const auto secondText = candidates[1]->text().toString();
+            FCITX_ASSERT(secondText == defaultHelloTop)
+                << "hello candidate[1]=" << secondText
+                << " expected " << defaultHelloTop;
+            testfrontend->call<ITestFrontend::pushCommitExpectation>(secondText);
+            candidates[1]->select(ic);
+        }
+
+        // SpellEnabled=False disables passthrough even when the option is on.
+        RawConfig spellDisabledConfig;
+        spellDisabledConfig.setValueByPath("EnglishPassthrough", "True");
+        spellDisabledConfig.setValueByPath("SpellEnabled", "False");
+        pinyin->setConfig(spellDisabledConfig);
+        for (const auto &input : englishInputs) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            FCITX_ASSERT(!findCandidateWithText(ic, input))
+                << "SpellEnabled=False produced raw candidate for " << input;
+        }
+
+        RawConfig restoreConfig;
+        restoreConfig.setValueByPath("EnglishPassthrough", "False");
+        restoreConfig.setValueByPath("SpellEnabled", "True");
+        pinyin->setConfig(restoreConfig);
+        for (const auto &input : englishInputs) {
+            ic->reset();
+            typeInput(testfrontend, uuid, input);
+            FCITX_ASSERT(topCandidate(ic) != input)
+                << "restored config still produced passthrough for " << input;
+        }
+        ic->reset();
+    });
+}
+
 } // namespace
 
 int main() {
@@ -963,6 +1121,7 @@ int main() {
     testQuickPhraseTrigger(&instance);
     testVQuickPhraseTrigger(&instance);
     testTypoCorrectionMarker(&instance);
+    testEnglishPassthrough(&instance);
     testPunctuationWithCursorAtBeginning(&instance);
     testPunctuation(&instance);
     instance.exec();

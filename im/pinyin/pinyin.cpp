@@ -195,6 +195,62 @@ bool isStroke(const std::string &input) {
                        [](char c) { return py.count(c); });
 }
 
+bool isLowerAscii(std::string_view input) {
+    return !input.empty() && std::ranges::all_of(input, [](char c) {
+        return c >= 'a' && c <= 'z';
+    });
+}
+
+bool isCompletePinyinSegment(std::string_view segment) {
+    if (segment.empty()) {
+        return false;
+    }
+    const auto syllables = libime::PinyinEncoder::stringToSyllables(
+        segment, libime::PinyinFuzzyFlag::None);
+    for (const auto &[initial, finals] : syllables) {
+        for (const auto &[final, fuzzyFlags] : finals) {
+            FCITX_UNUSED(fuzzyFlags);
+            if (initial != libime::PinyinInitial::Invalid &&
+                final != libime::PinyinFinal::Invalid &&
+                final != libime::PinyinFinal::Zero) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool isCompletePinyinSyllableSequence(std::string_view input) {
+    if (input.empty()) {
+        return false;
+    }
+    const auto graph = libime::PinyinEncoder::parseUserPinyin(
+        std::string(input), libime::PinyinFuzzyFlag::None);
+    if (!graph.checkGraph()) {
+        return false;
+    }
+    std::vector<bool> reachable(graph.size() + 1, false);
+    reachable[0] = true;
+    for (size_t i = 0; i < graph.size(); ++i) {
+        if (!reachable[i]) {
+            continue;
+        }
+        const auto *node = graph.getNode(i);
+        if (!node) {
+            continue;
+        }
+        for (const auto &next : node->nexts()) {
+            if (reachable[next.index()]) {
+                continue;
+            }
+            if (isCompletePinyinSegment(graph.segment(i, next.index()))) {
+                reachable[next.index()] = true;
+            }
+        }
+    }
+    return reachable[graph.size()];
+}
+
 PinyinTabbedCandidateList *currentPinyinTabbed(InputContext *inputContext) {
     auto candidateList = inputContext->inputPanel().candidateList();
     if (!candidateList) {
@@ -632,6 +688,35 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                  !customCandidateMap.contains(cand->word()) &&
                  !context.candidatesToCursorSet().contains(cand->word()))) {
                 customCandidateMap.emplace(cand->word(), std::move(cand));
+            }
+        }
+        /// }}}
+
+        /// Create English passthrough candidate {{{
+        if (*config_.englishPassthrough && *config_.spellEnabled && spell() &&
+            selectedLength == 0 && context.cursor() == context.size() &&
+            !context.useShuangpin()) {
+            const auto &raw = context.userInput();
+            if (raw.size() >= 2 && isLowerAscii(raw) &&
+                !isCompletePinyinSyllableSequence(raw) &&
+                !customCandidateMap.contains(raw) &&
+                !context.candidatesToCursorSet().contains(raw)) {
+                auto results = spell()->call<ISpell::hintWithProvider>(
+                    "en", SpellProvider::Custom, raw, 1);
+                const bool dictionaryHit =
+                    std::ranges::find(results, raw) != results.end();
+                PINYIN_INFO()
+                    << "English passthrough: englishPassthrough=enabled"
+                    << " spellEnabled=enabled length=" << raw.size()
+                    << " dictionaryHit="
+                    << (dictionaryHit ? "true" : "false");
+                if (dictionaryHit) {
+                    customCandidateMap.emplace(
+                        raw, std::make_unique<SpellCandidateWord>(
+                                 this, raw, raw.size(),
+                                 CandidateOrder{0,
+                                                customCandidateMap.size()}));
+                }
             }
         }
         /// }}}

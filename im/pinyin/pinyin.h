@@ -180,6 +180,9 @@ FCITX_CONFIGURATION(
         this, "PageSize", _("Candidates Per Page"), 7, IntConstrain(3, 10)};
     Option<bool> spellEnabled{this, "SpellEnabled",
                               _("Show English Candidates"), true};
+    Option<bool> englishPassthrough{
+        this, "EnglishPassthrough",
+        _("Show exact English word as the first candidate"), false};
     Option<bool> symbolsEnabled{this, "SymbolsEnabled",
                                 _("Show symbol candidates"), true};
     Option<bool> chaiziEnabled{this, "ChaiziEnabled",
