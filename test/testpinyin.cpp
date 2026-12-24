@@ -749,6 +749,7 @@ void testTypoCorrectionMarker(Instance *instance) {
             {"aishangnni", "爱上你"},
             {"woainni", "我爱你"},
             {"nihooma", "你好吗"},
+            {"shabng", "上"},
         };
         for (const auto &[input, expectedText] : typoCases) {
             ic->reset();
@@ -761,6 +762,34 @@ void testTypoCorrectionMarker(Instance *instance) {
                 << input << " comment=" << candidate->comment().toString();
             FCITX_ASSERT(!candidate->spaceBetweenComment()) << input;
             assertNoQuestionMarkInText(ic, input);
+        }
+
+        // Freeze the TwoEdit=false Android-equivalent default Top-1 outputs
+        // so a regression in the single-edit acceptance inputs cannot pass
+        // silently. The host test environment defaults Correction to None,
+        // while Android/iOS default to the QWERTY layout.
+        {
+            RawConfig androidConfig;
+            androidConfig.setValueByPath("Fuzzy/Correction", "QWERTY");
+            pinyin->setConfig(androidConfig);
+            const std::vector<std::pair<std::string, std::string>>
+                defaultTop = {
+                    {"nnihooma", "你活泼吗"},
+                    {"shhangnni", "上您"},
+                    {"shabng", "上"},
+                };
+            for (const auto &[input, expected] : defaultTop) {
+                ic->reset();
+                typeInput(testfrontend, uuid, input);
+                const auto candidates = candidatesOf(ic);
+                FCITX_ASSERT(!candidates.empty()) << input;
+                FCITX_ASSERT(candidates.front()->text().toString() == expected)
+                    << input << " got "
+                    << candidates.front()->text().toString();
+            }
+            RawConfig hostConfig;
+            hostConfig.setValueByPath("Fuzzy/Correction", "None");
+            pinyin->setConfig(hostConfig);
         }
 
         // Existing full pinyin comment is kept after the typo marker.
@@ -815,16 +844,91 @@ void testTypoCorrectionMarker(Instance *instance) {
             FCITX_ASSERT(foundTypoLog) << "missing typo INFO log:\n" << logs;
         }
 
-        // Disabling TypoCorrection removes every marker.
+        // M2.2: TwoEdit is off by default. nnihooma must not reach the
+        // two-edit target while the option is false.
+        ic->reset();
+        typeInput(testfrontend, uuid, "nnihooma");
+        FCITX_ASSERT(!findCandidateWithText(ic, "你好吗"))
+            << "two-edit target appeared while TypoCorrectionTwoEdit=false";
+
+        // Enabling TwoEdit makes both two-edit acceptance inputs available.
+        RawConfig twoEditConfig;
+        twoEditConfig.setValueByPath("Fuzzy/TypoCorrectionTwoEdit", "True");
+        std::ostringstream configLog;
+        Log::setLogStream(configLog);
+        pinyin->setConfig(twoEditConfig);
+        Log::setLogStream(std::cerr);
+        FCITX_ASSERT(configLog.str().find("typoCorrectionTwoEdit=enabled") !=
+                     std::string::npos)
+            << configLog.str();
+        {
+            ic->reset();
+            typeInput(testfrontend, uuid, "nnihooma");
+            const auto *candidate = findCandidateWithText(ic, "你好吗");
+            FCITX_ASSERT(candidate) << "missing two-edit target 你好吗";
+            FCITX_ASSERT(candidate->comment().toString() == "?")
+                << candidate->comment().toString();
+            assertNoQuestionMarkInText(ic, "nnihooma(two-edit)");
+
+            ic->reset();
+            typeInput(testfrontend, uuid, "shhangnni");
+            const auto *shangni = findCandidateWithText(ic, "上你");
+            FCITX_ASSERT(shangni) << "missing two-edit target 上你";
+            FCITX_ASSERT(shangni->comment().toString() == "?")
+                << shangni->comment().toString();
+            assertNoQuestionMarkInText(ic, "shhangnni(two-edit)");
+        }
+
+        // The fuzzy config log and the candidate log expose the option, the
+        // second edit type and the edit count without candidate text.
+        {
+            std::ostringstream logStream;
+            Log::setLogStream(logStream);
+            ic->reset();
+            typeInput(testfrontend, uuid, "nnihooma");
+            Log::setLogStream(std::cerr);
+            const auto logs = logStream.str();
+            bool foundTwoEditLog = false;
+            std::istringstream lines(logs);
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (line.find("Pinyin typo candidate:") == std::string::npos) {
+                    continue;
+                }
+                FCITX_ASSERT(line.find("你好吗") == std::string::npos)
+                    << "log leaked candidate text: " << line;
+                if (line.find("type=repeat-delete") != std::string::npos &&
+                    line.find("secondType=substitute") != std::string::npos &&
+                    line.find("editCount=2") != std::string::npos &&
+                    line.find("hasQuestionMark=true") != std::string::npos) {
+                    foundTwoEditLog = true;
+                }
+            }
+            FCITX_ASSERT(foundTwoEditLog)
+                << "missing two-edit typo INFO log:\n"
+                << logs;
+        }
+
+        // Disabling TypoCorrection removes every marker even with TwoEdit on.
         RawConfig disableConfig;
         disableConfig.setValueByPath("Fuzzy/TypoCorrection", "False");
+        disableConfig.setValueByPath("Fuzzy/TypoCorrectionTwoEdit", "True");
         pinyin->setConfig(disableConfig);
         ic->reset();
         typeInput(testfrontend, uuid, "aishangnni");
-        assertNoQuestionMarkInComments(ic, "aishangnni(TypoCorrection=off)");
+        assertNoQuestionMarkInComments(
+            ic, "aishangnni(TypoCorrection=off,twoEdit=on)");
+        ic->reset();
+        typeInput(testfrontend, uuid, "nnihooma");
+        assertNoQuestionMarkInComments(
+            ic, "nnihooma(TypoCorrection=off,twoEdit=on)");
+        ic->reset();
+        typeInput(testfrontend, uuid, "shabng");
+        assertNoQuestionMarkInComments(ic, "shabng(TypoCorrection=off)");
 
         RawConfig restoreConfig;
         restoreConfig.setValueByPath("Fuzzy/TypoCorrection", "True");
+        restoreConfig.setValueByPath("Fuzzy/TypoCorrectionTwoEdit", "False");
         pinyin->setConfig(restoreConfig);
         ic->reset();
     });

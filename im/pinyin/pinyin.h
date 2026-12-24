@@ -130,9 +130,13 @@ FCITX_CONFIGURATION(
     Option<bool> commonTypo{this, "NG_GN", _("Common Typo"), true};
     Option<bool> typoCorrection{
         this, "TypoCorrection",
-        _("Edit-level typo correction (repeat letter, missing letter, swap, "
-          "neighbor key)"),
+        _("Edit-level typo correction (repeat/delete letter, missing letter, "
+          "swap, neighbor key, vowel substitution)"),
         true};
+    Option<bool> typoCorrectionTwoEdit{
+        this, "TypoCorrectionTwoEdit",
+        _("Allow up to two edit-level typo corrections per input (experimental)"),
+        false};
     Option<bool> lowerCaseMatchLetter{this, "LowerCaseMatchLetter",
                                       _("Match Letter in lower case"), true};
     Option<bool> inner{this, "Inner", _("Inner Segment (xian -> xi'an)"), true};

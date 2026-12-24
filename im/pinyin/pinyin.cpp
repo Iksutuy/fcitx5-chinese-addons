@@ -885,20 +885,46 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 const bool hasQuestionMark =
                     candidate.comment().toString().find('?') !=
                     std::string::npos;
+                size_t editCount = 0;
+                libime::PinyinTypoCorrectionType firstType =
+                    libime::PinyinTypoCorrectionType::None;
+                libime::PinyinTypoCorrectionType secondType =
+                    libime::PinyinTypoCorrectionType::None;
                 for (const auto *node :
                      candidates[candidateIndex].sentence()) {
-                    const auto type =
-                        node->as<libime::PinyinLatticeNode>()
-                            .typoCorrectionType();
+                    const auto &pinyinNode =
+                        node->as<libime::PinyinLatticeNode>();
+                    const auto type = pinyinNode.typoCorrectionType();
                     if (type == libime::PinyinTypoCorrectionType::None) {
                         continue;
                     }
-                    FCITX_INFO()
-                        << "Pinyin typo candidate: index=" << i
-                        << " candidateIndex=" << candidateIndex
-                        << " type=" << type << " hasQuestionMark="
-                        << (hasQuestionMark ? "true" : "false");
+                    const size_t nodeEdits =
+                        pinyinNode.typoCorrectionCount() != 0
+                            ? pinyinNode.typoCorrectionCount()
+                            : 1;
+                    editCount += nodeEdits;
+                    if (firstType == libime::PinyinTypoCorrectionType::None) {
+                        firstType = type;
+                        if (nodeEdits > 1) {
+                            secondType =
+                                pinyinNode.typoCorrectionSecondType();
+                        }
+                    } else if (secondType ==
+                               libime::PinyinTypoCorrectionType::None) {
+                        secondType = type;
+                    }
                 }
+                if (editCount == 0) {
+                    continue;
+                }
+                FCITX_INFO()
+                    << "Pinyin typo candidate: index=" << i
+                    << " candidateIndex=" << candidateIndex
+                    << " type=" << firstType
+                    << " secondType=" << secondType
+                    << " editCount=" << editCount
+                    << " hasQuestionMark="
+                    << (hasQuestionMark ? "true" : "false");
             }
         }
     }
@@ -1248,6 +1274,7 @@ void PinyinEngine::populateConfig() {
     SET_FUZZY_FLAG(commonTypo, CommonTypo)
     SET_FUZZY_FLAG(commonTypo, AdvancedTypo)
     SET_FUZZY_FLAG(typoCorrection, TypoCorrection)
+    SET_FUZZY_FLAG(typoCorrectionTwoEdit, TypoCorrectionTwoEdit)
     SET_FUZZY_FLAG(lowerCaseMatchLetter, Letter)
     SET_FUZZY_FLAG(inner, Inner)
     SET_FUZZY_FLAG(innerShort, InnerShort)
@@ -1286,6 +1313,9 @@ void PinyinEngine::populateConfig() {
     }
     FCITX_INFO() << "Pinyin fuzzy config loaded: typoCorrection="
                  << (*fuzzyConfig.typoCorrection ? "enabled" : "disabled")
+                 << " typoCorrectionTwoEdit="
+                 << (*fuzzyConfig.typoCorrectionTwoEdit ? "enabled"
+                                                        : "disabled")
                  << " correctionLayout="
                  << (*fuzzyConfig.correction == CorrectionLayout::Qwerty
                          ? "qwerty"
